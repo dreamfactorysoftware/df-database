@@ -3,6 +3,7 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
+- `Schema::quoteSimpleTableName()` and `quoteSimpleColumnName()` double each closing quote character in a name (`"a""b"`, `` `a``b` ``, `[a]]b]`), so table and column names with quote characters work in generated statements.
 
 ## [0.9.3] - 2018-11-27
 - DF-1411 Incorrect column name casing comparison in nested insert involving non-standard primary key name
