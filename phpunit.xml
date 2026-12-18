@@ -7,5 +7,11 @@
         <testsuite name="Security">
             <directory>tests/Security</directory>
         </testsuite>
+        <testsuite name="Records">
+            <directory>tests/Records</directory>
+        </testsuite>
+        <testsuite name="Schema">
+            <directory>tests/Schema</directory>
+        </testsuite>
     </testsuites>
 </phpunit>
