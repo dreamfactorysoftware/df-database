@@ -885,6 +885,8 @@ abstract class BaseDbTableResource extends BaseDbResource
             }
 
             return $response;
+        } catch (RestException $ex) {
+            throw $ex;
         } catch (\Exception $ex) {
             throw new InternalServerErrorException("Failed to create records from '$table'.\n" . $ex->getMessage());
         }
@@ -978,6 +980,8 @@ abstract class BaseDbTableResource extends BaseDbResource
             }
 
             return $response;
+        } catch (RestException $ex) {
+            throw $ex;
         } catch (\Exception $ex) {
             throw new InternalServerErrorException("Failed to update records from '$table'.\n" . $ex->getMessage());
         }
@@ -1119,6 +1123,8 @@ abstract class BaseDbTableResource extends BaseDbResource
             }
 
             return $response;
+        } catch (RestException $ex) {
+            throw $ex;
         } catch (\Exception $ex) {
             throw new InternalServerErrorException("Failed to update records from '$table'.\n" . $ex->getMessage());
         }
@@ -1213,6 +1219,8 @@ abstract class BaseDbTableResource extends BaseDbResource
             }
 
             return $response;
+        } catch (RestException $ex) {
+            throw $ex;
         } catch (\Exception $ex) {
             throw new InternalServerErrorException("Failed to patch records from '$table'.\n" . $ex->getMessage());
         }
@@ -1351,6 +1359,8 @@ abstract class BaseDbTableResource extends BaseDbResource
             }
 
             return $response;
+        } catch (RestException $ex) {
+            throw $ex;
         } catch (\Exception $ex) {
             throw new InternalServerErrorException("Failed to patch records from '$table'.\n" . $ex->getMessage());
         }
@@ -1407,6 +1417,8 @@ abstract class BaseDbTableResource extends BaseDbResource
             }
 
             return $response;
+        } catch (RestException $ex) {
+            throw $ex;
         } catch (\Exception $ex) {
             throw new InternalServerErrorException("Failed to delete records from '$table'.\n" . $ex->getMessage());
         }
@@ -1534,6 +1546,8 @@ abstract class BaseDbTableResource extends BaseDbResource
             }
 
             return $response;
+        } catch (RestException $ex) {
+            throw $ex;
         } catch (\Exception $ex) {
             throw new InternalServerErrorException("Failed to delete records from '$table'.\n" . $ex->getMessage());
         }
@@ -1623,6 +1637,8 @@ abstract class BaseDbTableResource extends BaseDbResource
             }
 
             return $response;
+        } catch (RestException $ex) {
+            throw $ex;
         } catch (\Exception $ex) {
             throw new InternalServerErrorException("Failed to retrieve records from '$table'.\n" . $ex->getMessage());
         }
@@ -1703,6 +1719,8 @@ abstract class BaseDbTableResource extends BaseDbResource
             }
 
             return $response;
+        } catch (RestException $ex) {
+            throw $ex;
         } catch (\Exception $ex) {
             throw new InternalServerErrorException("Failed to retrieve records from '$table'.\n" . $ex->getMessage());
         }
