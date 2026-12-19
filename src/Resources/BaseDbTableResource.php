@@ -27,6 +27,7 @@ use DreamFactory\Core\Exceptions\NotFoundException;
 use DreamFactory\Core\Exceptions\NotImplementedException;
 use DreamFactory\Core\Exceptions\InternalServerErrorException;
 use DreamFactory\Core\Exceptions\RestException;
+use DreamFactory\Core\Statistics\StatContext;
 use DreamFactory\Core\Database\Components\RelationTransactionContext;
 use DreamFactory\Core\Utility\ResourcesWrapper;
 use DreamFactory\Core\Utility\Session;
@@ -446,6 +447,17 @@ abstract class BaseDbTableResource extends BaseDbResource
     }
 
     /**
+     * Notes, for request statistics, that the running service call was answered from the record cache.
+     * Does nothing when the installed df-core has no request statistics.
+     */
+    protected static function noteCacheHit()
+    {
+        if (class_exists(StatContext::class)) {
+            StatContext::cacheHit();
+        }
+    }
+
+    /**
      * @return array|int
      * @throws \DreamFactory\Core\Exceptions\NotFoundException
      * @throws \DreamFactory\Core\Exceptions\RestException
@@ -494,6 +506,8 @@ abstract class BaseDbTableResource extends BaseDbResource
                 }
 
                 if (!$refresh && (null !== $result = $this->parent->getFromCache($cacheKey))) {
+                    static::noteCacheHit();
+
                     return $result;
                 }
             }
@@ -517,6 +531,8 @@ abstract class BaseDbTableResource extends BaseDbResource
                 }
 
                 if (!$refresh && (null !== $result = $this->parent->getFromCache($cacheKey))) {
+                    static::noteCacheHit();
+
                     return $result;
                 }
             }
@@ -534,6 +550,8 @@ abstract class BaseDbTableResource extends BaseDbResource
                 }
 
                 if (!$refresh && (null !== $result = $this->parent->getFromCache($cacheKey))) {
+                    static::noteCacheHit();
+
                     return $result;
                 }
             }
