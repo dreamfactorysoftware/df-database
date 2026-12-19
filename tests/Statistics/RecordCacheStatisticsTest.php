@@ -71,6 +71,23 @@ class RecordCacheStatisticsTest extends TestCase
         $this->assertSame([false, 1], $this->entryGet($parent, $id, $params + ['refresh' => true]));
     }
 
+    public function testCachedReadIsAnsweredWhateverTheNoteDoes(): void
+    {
+        foreach ([NotesThatThrow::class, NotesWithoutCacheHit::class, 'DreamFactory\\Core\\Statistics\\NoSuchClass']
+                 as $notes) {
+            TableProbe::useNotes($notes);
+            try {
+                $parent = new CacheParent(true);
+                TableProbe::make($parent, '5', [])->get();
+                $this->assertSame(['id' => '5'], TableProbe::make($parent, '5', [])->get(), $notes);
+                $this->assertSame(1, $parent->reads, $notes);
+            } finally {
+                TableProbe::useNotes(StatContext::class);
+            }
+        }
+        $this->assertSame(1, NotesThatThrow::$calls);
+    }
+
     public function testNoCacheHitWhenTheServiceCacheIsOff(): void
     {
         $parent = new CacheParent(false);
@@ -145,6 +162,11 @@ class TableProbe extends BaseDbTableResource
         return $this->handleGET();
     }
 
+    public static function useNotes(string $class): void
+    {
+        self::$statisticsNotes = $class;
+    }
+
     public function doesTableExist($name, $returnName = false)
     {
         return $name;
@@ -193,4 +215,19 @@ class TableProbe extends BaseDbTableResource
     {
         return [];
     }
+}
+
+class NotesThatThrow
+{
+    public static int $calls = 0;
+
+    public static function cacheHit(): void
+    {
+        self::$calls++;
+        throw new \Error('note failed');
+    }
+}
+
+class NotesWithoutCacheHit
+{
 }
