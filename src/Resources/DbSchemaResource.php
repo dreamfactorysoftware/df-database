@@ -5,6 +5,7 @@ namespace DreamFactory\Core\Database\Resources;
 use DreamFactory\Core\Components\DataValidator;
 use DreamFactory\Core\Database\Components\TableDescriber;
 use DreamFactory\Core\Database\Components\DbSchemaExtras;
+use DreamFactory\Core\Database\Components\SchemaDefinitionRules;
 use DreamFactory\Core\Database\Enums\DbFunctionUses;
 use DreamFactory\Core\Database\Enums\FunctionTypes;
 use DreamFactory\Core\Database\Schema\ColumnSchema;
@@ -22,6 +23,7 @@ use DreamFactory\Core\Exceptions\RestException;
 use DreamFactory\Core\Exceptions\BadRequestException;
 use DreamFactory\Core\Models\Service;
 use DreamFactory\Core\Utility\ResourcesWrapper;
+use DreamFactory\Core\Utility\Session;
 use GraphQL\Type\Definition\Type;
 use Illuminate\Support\Str;
 use ServiceManager;
@@ -1680,6 +1682,11 @@ class DbSchemaResource extends BaseRestResource
                 } else {
                     \Log::debug('Creating table: ' . $tableName);
 
+                    $this->checkNewTableName($tableName);
+                    if (!empty($options = array_get($table, 'options')) && !$this->acceptsSqlText()) {
+                        SchemaDefinitionRules::checkPlainTableOptions($options);
+                    }
+
                     $results = [];
                     if (!empty($fields = array_get($table, 'field'))) {
                         $results = $this->createTableFields($tableName, $fields);
@@ -1815,6 +1822,8 @@ class DbSchemaResource extends BaseRestResource
         foreach ($fields as $field) {
             $this->cleanClientField($field);
             $name = array_get($field, 'name');
+            SchemaDefinitionRules::checkName($name);
+            $this->checkFieldDefinition($field);
 
             // clean out extras
             $extraNew = array_only($field, $this->fieldExtras);
@@ -1894,7 +1903,12 @@ class DbSchemaResource extends BaseRestResource
             $name = array_get($field, 'name');
 
             /** @type ColumnSchema $oldField */
-            if ($oldField = $table_schema->getColumn($name)) {
+            $oldField = $table_schema->getColumn($name);
+            if (!$oldField) {
+                SchemaDefinitionRules::checkName($name);
+            }
+            $this->checkFieldDefinition($field, $oldField);
+            if ($oldField) {
                 // UPDATE
                 if (!$allow_update) {
                     throw new \Exception("Field '$name' already exists in table '{$table_schema->name}'.");
@@ -2101,12 +2115,18 @@ class DbSchemaResource extends BaseRestResource
                 throw new \Exception("Invalid schema detected - no table element for reference type of $name.");
             }
 
+            $givenRefTable = $refTable;
             if ((false === strpos($refTable, '.')) && !empty($namingSchema = $this->parent->getNamingSchema())) {
                 $refTable = $namingSchema . '.' . $refTable;
             }
             $refColumns = array_get($field, 'ref_field', array_get($field, 'ref_fields'));
             $refOnDelete = array_get($field, 'ref_on_delete');
             $refOnUpdate = array_get($field, 'ref_on_update');
+            if (!isset($oldField) || !$oldField->isForeignKey) {
+                $this->checkReferenceTarget($givenRefTable, $refTable, $refColumns);
+                $refOnDelete = SchemaDefinitionRules::referenceAction($refOnDelete);
+                $refOnUpdate = SchemaDefinitionRules::referenceAction($refOnUpdate);
+            }
 
             if ($schema->allowsSeparateForeignConstraint()) {
                 if (!isset($oldField) || !$oldField->isForeignKey) {
@@ -2365,6 +2385,113 @@ class DbSchemaResource extends BaseRestResource
             'virtual_relations'      => $virtuals,
             'drop_virtual_relations' => $dropVirtuals,
         ];
+    }
+
+    /**
+     * Whether this request may send SQL text in definitions: 'sql' column definitions, default expressions, type
+     * clauses, table options and db_function settings. System administrators and console commands may; other users
+     * whose role allows schema changes may when df.db_schema.sql_admin_only (DF_DB_SCHEMA_SQL_ADMIN_ONLY) is false.
+     *
+     * @return bool
+     */
+    protected function acceptsSqlText()
+    {
+        if ($this->isAdministrativeCaller()) {
+            return true;
+        }
+
+        return !filter_var(config('df.db_schema.sql_admin_only', true), FILTER_VALIDATE_BOOLEAN);
+    }
+
+    /**
+     * @return bool true for a system administrator's request or a console command
+     */
+    protected function isAdministrativeCaller()
+    {
+        return Session::isSysAdmin() || app()->runningInConsole();
+    }
+
+    /**
+     * @param string $name new table name, optionally with one schema prefix
+     * @param string $what for messages
+     *
+     * @throws BadRequestException
+     * @throws \Exception
+     */
+    protected function checkNewTableName($name, $what = 'Table')
+    {
+        $schemas = (is_string($name) && (false !== strpos($name, '.'))) ? $this->parent->getSchemas() : [];
+        SchemaDefinitionRules::checkTableName($name, $schemas, $what);
+    }
+
+    /**
+     * Checks the table and fields a new foreign key refers to. Existing tables and fields keep their names; names
+     * of tables and fields not found follow the rules for new names. Schema prefixes always name a service schema.
+     *
+     * @param string       $givenName  reference table as sent
+     * @param string       $name       reference table with the naming schema prefix
+     * @param string|array $refColumns reference field(s)
+     *
+     * @throws BadRequestException
+     * @throws \Exception
+     */
+    protected function checkReferenceTarget($givenName, $name, $refColumns)
+    {
+        if (!is_string($givenName) || !is_string($name)) {
+            SchemaDefinitionRules::checkName($givenName, 'Reference table');
+        }
+        $existing = $this->findTableSchema($givenName);
+        if (!$existing && ($name !== $givenName)) {
+            $existing = $this->findTableSchema($name);
+        }
+        if ($existing) {
+            $schemas = (false !== strpos($name, '.')) ? $this->parent->getSchemas() : [];
+            SchemaDefinitionRules::checkSchemaPrefix($name, $schemas, 'Reference table');
+        } else {
+            $this->checkNewTableName($name, 'Reference table');
+        }
+        foreach (is_array($refColumns) ? $refColumns : explode(',', (string)$refColumns) as $refColumn) {
+            if ('' !== ($refColumn = trim((string)$refColumn))) {
+                if (!$existing || !$existing->getColumn($refColumn)) {
+                    SchemaDefinitionRules::checkName($refColumn, 'Reference field');
+                }
+            }
+        }
+    }
+
+    /**
+     * @param string $name
+     *
+     * @return TableSchema|null the table's schema when the service has the table
+     */
+    protected function findTableSchema($name)
+    {
+        try {
+            return $this->parent->getTableSchema($name) ?: null;
+        } catch (\Exception $ex) {
+            return null;
+        }
+    }
+
+    /**
+     * @param array             $field    cleaned field definition
+     * @param ColumnSchema|null $oldField existing column
+     *
+     * @throws BadRequestException
+     */
+    protected function checkFieldDefinition(array $field, $oldField = null)
+    {
+        foreach (['ref_on_delete' => 'refOnDelete', 'ref_on_update' => 'refOnUpdate'] as $key => $property) {
+            $value = array_get($field, $key);
+            $oldValue = $oldField ? $oldField->{$property} : null;
+            if (is_string($value) && is_string($oldValue) && (0 === strcasecmp($value, $oldValue))) {
+                continue;
+            }
+            SchemaDefinitionRules::referenceAction($value);
+        }
+        if (!$this->acceptsSqlText()) {
+            SchemaDefinitionRules::checkFieldSqlText($field, $oldField);
+        }
     }
 
     /**

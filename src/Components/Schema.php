@@ -888,10 +888,10 @@ MYSQL;
             ' (' .
             implode(', ', $refColumns) .
             ')';
-        if ($delete !== null) {
+        if (null !== ($delete = SchemaDefinitionRules::referenceAction($delete))) {
             $sql .= ' ON DELETE ' . $delete;
         }
-        if ($update !== null) {
+        if (null !== ($update = SchemaDefinitionRules::referenceAction($update))) {
             $sql .= ' ON UPDATE ' . $update;
         }
 
@@ -1131,31 +1131,28 @@ MYSQL;
     }
 
     /**
-     * Validate the caller-supplied `options` string before appending it to
-     * a CREATE TABLE statement. Allows the typical ENGINE/CHARSET fragments
-     * (alphanumeric tokens, whitespace, '=', ',', and quoted value literals)
-     * but rejects shell/SQL metacharacters that would enable stacked
-     * statements or injection.
+     * Checks the `options` string appended to a CREATE TABLE statement. Options are settings such as
+     * ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 or COMMENT='text': letters, digits, whitespace, the characters
+     * = , . - + / ( ) and quoted values, without query words (see SchemaDefinitionRules::checkTableOptions()).
      *
      * @throws \DreamFactory\Core\Exceptions\BadRequestException
      */
     public static function assertSafeTableOptions(string $options): void
     {
-        // Reject anything containing a semicolon (stacked statements),
-        // backslash, comment markers, or backtick / double-quote that
-        // could break out of the appended fragment.
+        // Semicolons, backslashes, backticks and comment markers are not part of table options.
         if (preg_match('/[;\\\\`]|--|\/\*|\*\//', $options) === 1) {
             throw new \DreamFactory\Core\Exceptions\BadRequestException(
                 'Table options contain forbidden characters.'
             );
         }
-        // Allowlist: word chars, whitespace, '=', ',', '.', '-', '+', and
-        // single-quoted literal values. Anything outside this set fails.
+        // Allowed characters: letters, digits, underscore, whitespace, = , . - + / ( ) and single or double
+        // quotes around values.
         if (preg_match('/^[A-Za-z0-9_\s=,\.\-\+\'"\(\)\/]*$/u', $options) !== 1) {
             throw new \DreamFactory\Core\Exceptions\BadRequestException(
                 'Table options string contains characters not allowed in a CREATE TABLE options append.'
             );
         }
+        SchemaDefinitionRules::checkTableOptions($options);
     }
 
     /**
