@@ -4,6 +4,7 @@ namespace DreamFactory\Core\Database\Resources;
 
 use DreamFactory\Core\Components\DataValidator;
 use DreamFactory\Core\Components\Service2ServiceRequest;
+use DreamFactory\Core\Database\Components\BinaryUrlReader;
 use DreamFactory\Core\Database\Components\TableDescribeQuery;
 use DreamFactory\Core\Database\Components\TableDescriber;
 use DreamFactory\Core\Database\Components\TableMutation;
@@ -32,7 +33,6 @@ use DreamFactory\Core\Utility\ResourcesWrapper;
 use DreamFactory\Core\Utility\Session;
 use GraphQL\Type\Definition\Type;
 use ServiceManager;
-use GuzzleHttp\Client;
 
 abstract class BaseDbTableResource extends BaseDbResource
 {
@@ -2834,7 +2834,7 @@ abstract class BaseDbTableResource extends BaseDbResource
             $filter = '(' . $linkerField->getName(true) . ' IN (' . implode(',', array_map([self::class, 'formatPkFilterValue'], $linkerIds)) . '))';
             foreach ($addCondition as $key => $value) {
                 $column = $schema->getColumn($key);
-                $filter .= ' AND (' . $column->getName(true) . ' = ' . $value . ')';
+                $filter .= ' AND (' . $column->getName(true) . ' = ' . self::formatPkFilterValue($value) . ')';
             }
             $temp = [ApiOptions::FILTER => $filter];
         } else {
@@ -2882,6 +2882,7 @@ abstract class BaseDbTableResource extends BaseDbResource
         if (empty($one_id = array_get($one_record, strtolower($relField)))) {
             throw new BadRequestException("The {$one_table->getName(true)} id can not be empty.");
         }
+        $oneIdValue = self::formatPkFilterValue($one_id);
 
         try {
             $onePkFields = $one_table->getPrimaryKeyColumns();
@@ -2943,7 +2944,7 @@ abstract class BaseDbTableResource extends BaseDbResource
             }
 
             // Get records
-            $filter = "({$junctionField->getName(true)} = $one_id) AND ({$junctionRefField->getName(true)} IS NOT NULL)";
+            $filter = "({$junctionField->getName(true)} = $oneIdValue) AND ({$junctionRefField->getName(true)} IS NOT NULL)";
             $temp = [ApiOptions::FILTER => $filter, ApiOptions::FIELDS => $junctionRefField->getName(true)];
 
             $maps = $this->retrieveVirtualRecords($junctionService, '_table/' . $junctionTable, $temp);
@@ -3273,16 +3274,32 @@ abstract class BaseDbTableResource extends BaseDbResource
                         }
                         break;
                     case DbSimpleTypes::TYPE_BINARY:
+                        // base64-encoded content, or an http or https URL whose content is stored
                         $name = strtolower($fieldInfo->getName(true));
-                        if (filter_var($record[$name], FILTER_VALIDATE_URL) === false) {
-                            $decoded = base64_decode($record[$name]);
-                            $parsed[$fieldInfo->name] = $decoded;
-                        } else {
-                            $client = new Client();
-                            $response = $client->get($record[$name]);
-                            $parsed[$fieldInfo->name] = $response->getBody()->getContents();
+                        if (!array_key_exists($name, $record)) {
+                            if ($fieldInfo->getRequired() && !$for_update) {
+                                throw new BadRequestException("Required field '$name' can not be NULL.");
+                            }
+                            break;
                         }
-
+                        $fieldVal = $record[$name];
+                        if (is_array($fieldVal) && empty($fieldVal)) {
+                            $fieldVal = null;
+                        }
+                        if (is_null($fieldVal)) {
+                            if (!$fieldInfo->allowNull) {
+                                throw new BadRequestException("Field '$name' can not be NULL.");
+                            }
+                            $parsed[$fieldInfo->name] = null;
+                        } elseif (BinaryUrlReader::isUrl($fieldVal)) {
+                            $parsed[$fieldInfo->name] = BinaryUrlReader::fromConfig()->read($name, $fieldVal);
+                        } elseif (is_scalar($fieldVal)) {
+                            $parsed[$fieldInfo->name] = base64_decode((string)$fieldVal);
+                        } else {
+                            throw new BadRequestException(
+                                "Field '$name' takes base64-encoded content or an http or https URL."
+                            );
+                        }
                         break;
                     default:
                         $name = strtolower($fieldInfo->getName(true));
