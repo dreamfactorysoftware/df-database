@@ -28,6 +28,7 @@ use DreamFactory\Core\Exceptions\NotFoundException;
 use DreamFactory\Core\Exceptions\NotImplementedException;
 use DreamFactory\Core\Exceptions\InternalServerErrorException;
 use DreamFactory\Core\Exceptions\RestException;
+use DreamFactory\Core\Statistics\StatContext;
 use DreamFactory\Core\Database\Components\RelationTransactionContext;
 use DreamFactory\Core\Utility\ResourcesWrapper;
 use DreamFactory\Core\Utility\Session;
@@ -445,6 +446,25 @@ abstract class BaseDbTableResource extends BaseDbResource
         }
     }
 
+    /** The class that takes request statistics notes (replaceable in tests). */
+    protected static string $statisticsNotes = StatContext::class;
+
+    /**
+     * Notes, for request statistics, that the running service call was answered from the record cache.
+     * Does nothing when the installed df-core has no request statistics (or no such note), and never throws.
+     */
+    protected static function noteCacheHit()
+    {
+        try {
+            $class = self::$statisticsNotes;
+            if (class_exists($class) && method_exists($class, 'cacheHit')) {
+                $class::cacheHit();
+            }
+        } catch (\Throwable $e) {
+            // statistics never change the response
+        }
+    }
+
     /**
      * @return array|int
      * @throws \DreamFactory\Core\Exceptions\NotFoundException
@@ -494,6 +514,8 @@ abstract class BaseDbTableResource extends BaseDbResource
                 }
 
                 if (!$refresh && (null !== $result = $this->parent->getFromCache($cacheKey))) {
+                    static::noteCacheHit();
+
                     return $result;
                 }
             }
@@ -517,6 +539,8 @@ abstract class BaseDbTableResource extends BaseDbResource
                 }
 
                 if (!$refresh && (null !== $result = $this->parent->getFromCache($cacheKey))) {
+                    static::noteCacheHit();
+
                     return $result;
                 }
             }
@@ -534,6 +558,8 @@ abstract class BaseDbTableResource extends BaseDbResource
                 }
 
                 if (!$refresh && (null !== $result = $this->parent->getFromCache($cacheKey))) {
+                    static::noteCacheHit();
+
                     return $result;
                 }
             }
