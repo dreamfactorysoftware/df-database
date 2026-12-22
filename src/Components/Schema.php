@@ -499,7 +499,7 @@ class Schema implements DbSchemaInterface
 
     /**
      * Quotes a simple table name for use in a query.
-     * A simple table name does not schema prefix.
+     * A simple table name does not schema prefix. A closing quote character in the name is doubled.
      *
      * @param string $name table name
      *
@@ -507,7 +507,7 @@ class Schema implements DbSchemaInterface
      */
     public function quoteSimpleTableName($name)
     {
-        return static::LEFT_QUOTE_CHARACTER . $name . static::RIGHT_QUOTE_CHARACTER;
+        return static::LEFT_QUOTE_CHARACTER . $this->doubleClosingQuotes($name) . static::RIGHT_QUOTE_CHARACTER;
     }
 
     /**
@@ -537,7 +537,7 @@ class Schema implements DbSchemaInterface
 
     /**
      * Quotes a simple column name for use in a query.
-     * A simple column name does not contain prefix.
+     * A simple column name does not contain prefix. A closing quote character in the name is doubled.
      *
      * @param string $name column name
      *
@@ -545,7 +545,25 @@ class Schema implements DbSchemaInterface
      */
     public function quoteSimpleColumnName($name)
     {
-        return static::LEFT_QUOTE_CHARACTER . $name . static::RIGHT_QUOTE_CHARACTER;
+        return static::LEFT_QUOTE_CHARACTER . $this->doubleClosingQuotes($name) . static::RIGHT_QUOTE_CHARACTER;
+    }
+
+    /**
+     * Doubles each closing quote character in a name, so the quoted name is read as one identifier
+     * (for example a"b as "a""b", a`b as `a``b` and a]b as [a]]b]).
+     *
+     * @param string $name table or column name
+     *
+     * @return string the name with closing quote characters doubled
+     */
+    protected function doubleClosingQuotes($name)
+    {
+        $name = (string)$name;
+        if ('' === static::RIGHT_QUOTE_CHARACTER) {
+            return $name;
+        }
+
+        return str_replace(static::RIGHT_QUOTE_CHARACTER, static::RIGHT_QUOTE_CHARACTER . static::RIGHT_QUOTE_CHARACTER, $name);
     }
 
     /**

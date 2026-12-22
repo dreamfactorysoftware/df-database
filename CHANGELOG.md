@@ -7,6 +7,7 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 - Binary fields read http and https URL values from hosts with public addresses, or hosts listed in `DF_OUTBOUND_ALLOWED_HOSTS`, with a size limit, a timeout and up to 5 checked redirects. New settings: `DF_DB_BINARY_URL_FETCH`, `DF_DB_BINARY_URL_MAX_SIZE`, `DF_DB_BINARY_URL_TIMEOUT`. Records that leave out a binary field keep or default its value.
 - Table and field definitions sent to `_schema` follow name, foreign key action and table option rules. SQL text in definitions is accepted from system administrators; `DF_DB_SCHEMA_SQL_ADMIN_ONLY=false` also accepts it from users whose role allows `_schema` changes.
 - Many-to-many junction filters format the parent key like the other relationship filters.
+- `Schema::quoteSimpleTableName()` and `quoteSimpleColumnName()` double each closing quote character in a name (`"a""b"`, `` `a``b` ``, `[a]]b]`), so table and column names with quote characters work in generated statements.
 
 ## [0.9.3] - 2018-11-27
 - DF-1411 Incorrect column name casing comparison in nested insert involving non-standard primary key name
