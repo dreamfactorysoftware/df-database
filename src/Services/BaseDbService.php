@@ -20,6 +20,7 @@ use DreamFactory\Core\Exceptions\NotImplementedException;
 use DreamFactory\Core\Resources\BaseRestResource;
 use DreamFactory\Core\Services\BaseRestService;
 use DreamFactory\Core\Utility\ResourcesWrapper;
+use DreamFactory\Core\Utility\Session;
 use Illuminate\Database\ConnectionInterface;
 use ServiceManager;
 use Config;
@@ -44,6 +45,10 @@ abstract class BaseDbService extends BaseRestService implements DbExtrasInterfac
      * @type bool
      */
     protected $cacheEnabled = false;
+    /**
+     * @var array Service settings with lookups resolved, by name
+     */
+    protected $resolvedSettings = [];
     /**
      * @var ConnectionInterface
      */
@@ -76,6 +81,13 @@ abstract class BaseDbService extends BaseRestService implements DbExtrasInterfac
     public function __construct($settings = [])
     {
         parent::__construct($settings);
+
+        $written = (array)array_get($settings, 'config', []);
+        foreach ($this->config as $name => $value) {
+            if (!array_key_exists($name, $written) || ($written[$name] !== $value)) {
+                $this->resolvedSettings[$name] = $value;
+            }
+        }
 
         $this->allowUpsert = array_get_bool($this->config, 'allow_upsert');
         $this->maxRecords = intval(array_get($this->config, 'max_records', 0));
@@ -112,6 +124,33 @@ abstract class BaseDbService extends BaseRestService implements DbExtrasInterfac
     public function getCacheEnabled()
     {
         return $this->cacheEnabled;
+    }
+
+    /**
+     * Digest of the settings with lookups resolved, and of the user when the service signs in through an OAuth service.
+     * Part of the keys of the record cache; empty when neither applies.
+     *
+     * @return string
+     */
+    public function getSettingsCacheKey()
+    {
+        $values = $this->resolvedSettings;
+        if (!empty(array_get($this->config, 'oauth_service_id'))) {
+            $values = ['settings' => $values, 'user' => Session::getCurrentUserId()];
+        }
+
+        return empty($values) ? '' : hash_hmac('sha256', serialize($values), (string)config('app.key'));
+    }
+
+    /**
+     * Adds to the stored list of cache keys, which all instances of the service share.
+     *
+     * @param string|array $keys
+     */
+    protected function addKeys($keys)
+    {
+        $this->cacheKeys = [];
+        parent::addKeys($keys);
     }
 
     public function getResourceHandlers()
