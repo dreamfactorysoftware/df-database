@@ -122,6 +122,16 @@ class CacheParent
         return 9;
     }
 
+    public function getSettingsCacheKey()
+    {
+        return '';
+    }
+
+    public function getTableSchema($name)
+    {
+        return null;
+    }
+
     public function getCacheEnabled()
     {
         return $this->cacheEnabled;

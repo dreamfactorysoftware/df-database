@@ -8,6 +8,7 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 - Table and field definitions sent to `_schema` follow name, foreign key action and table option rules. SQL text in definitions is accepted from system administrators; `DF_DB_SCHEMA_SQL_ADMIN_ONLY=false` also accepts it from users whose role allows `_schema` changes.
 - Many-to-many junction filters format the parent key like the other relationship filters.
 - `Schema::quoteSimpleTableName()` and `quoteSimpleColumnName()` double each closing quote character in a name (`"a""b"`, `` `a``b` ``, `[a]]b]`), so table and column names with quote characters work in generated statements.
+- Record cache keys of database services are built in one place and have a fixed length. Entries are kept per set of lookup values and, for requests with related records, per role configuration, so a service with many of these can use more cache space. `refresh=true` renews the entry of the request.
 
 ## [0.9.3] - 2018-11-27
 - DF-1411 Incorrect column name casing comparison in nested insert involving non-standard primary key name

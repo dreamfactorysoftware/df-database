@@ -466,6 +466,111 @@ abstract class BaseDbTableResource extends BaseDbResource
     }
 
     /**
+     * The key under which the answer to this GET request is kept in the record cache: the name of the table and a
+     * digest of the id, the request options and the resolved values. The digest gives all keys the same length, as
+     * some cache stores limit it. Requests with the same options and the same values share an entry.
+     *
+     * @param string $tableName
+     * @param array  $options
+     *
+     * @return string
+     * @throws \Exception
+     */
+    protected function getRecordCacheKey($tableName, array $options)
+    {
+        // the cache buster has no effect on the answer, and a refresh renews the entry of the request
+        unset($options['_'], $options[ApiOptions::REFRESH]);
+        $options += [ApiOptions::FIELDS => ApiOptions::FIELDS_ALL];
+        ksort($options, SORT_STRING); // the order of the options does not matter
+
+        $parts = [$tableName, $this->resourceId, $options, $this->getRecordCacheValues($tableName, $options)];
+
+        return mb_strcut($tableName, 0, 64, 'UTF-8') . ':' .
+            hash_hmac('sha256', serialize($parts), (string)config('app.key'));
+    }
+
+    /**
+     * Resolved values that are part of the cache key.
+     *
+     * @param string $tableName
+     * @param array  $options
+     *
+     * @return array
+     * @throws \Exception
+     */
+    protected function getRecordCacheValues($tableName, array $options)
+    {
+        $values = [];
+
+        // request options with lookups resolved
+        $written = ['id' => $this->resourceId, 'options' => $options];
+        $resolved = $written;
+        Session::replaceLookups($resolved);
+        if ($resolved !== $written) {
+            $values['request'] = $resolved;
+        }
+
+        // service settings with lookups resolved
+        if (!empty($settings = $this->parent->getSettingsCacheKey())) {
+            $values['settings'] = $settings;
+        }
+
+        // role configuration, for requests with related records
+        if (!Session::isSysAdmin() && $this->readsRelatedRecords($tableName, $options)) {
+            $values['access'] = $this->getRoleReadAccess();
+        }
+
+        return $values;
+    }
+
+    /**
+     * Whether a GET request returns related records, because it asks for them or because a relationship of the table
+     * is always fetched.
+     *
+     * @param string $tableName
+     * @param array  $options
+     *
+     * @return bool
+     * @throws \Exception
+     */
+    protected function readsRelatedRecords($tableName, array $options)
+    {
+        foreach ($options as $name => $value) {
+            if (!empty($value) && (0 === strcasecmp($name, ApiOptions::RELATED))) {
+                return true;
+            }
+        }
+        $schema = $this->parent->getTableSchema($tableName);
+
+        return $schema && !empty($schema->fetchRequiresRelations);
+    }
+
+    /**
+     * Role configuration that is part of the cache key, with lookups resolved.
+     *
+     * @return array
+     */
+    protected function getRoleReadAccess()
+    {
+        $access = [];
+        foreach ((array)Session::get('role.services') as $line) {
+            $reads = (bool)((int)array_get($line, 'verb_mask') & VerbsMask::GET_MASK);
+            $filters = $reads ? (array)array_get($line, 'filters') : [];
+            Session::replaceLookups($filters);
+            $access[] = [
+                array_get($line, 'service'),
+                array_get($line, 'component'),
+                array_get($line, 'requestor_mask'),
+                $reads,
+                $filters,
+                empty($filters) ? null : array_get($line, 'filter_op'),
+            ];
+        }
+
+        return $access;
+    }
+
+    /**
      * @return array|int
      * @throws \DreamFactory\Core\Exceptions\NotFoundException
      * @throws \DreamFactory\Core\Exceptions\RestException
@@ -483,36 +588,14 @@ abstract class BaseDbTableResource extends BaseDbResource
 
         $options = (array)$this->request->getParameters();
         $refresh = array_get_bool($options, ApiOptions::REFRESH);
-        $paramKey = '';
         $cacheKey = '';
-        if ($this->parent->getCacheEnabled() && !empty($options)) {
-            $params = array_change_key_case(array_dot($options), CASE_LOWER);
-            ksort($params, SORT_NATURAL); // so param or case order doesn't affect cache key
-            foreach ($params as $name => $value) {
-                if (('_' === $name) ||
-                    ((ApiOptions::FIELDS === $name) && (ApiOptions::FIELDS_ALL === $value)) ||
-                    is_null($value)
-                ) {
-                    continue; // no need to clutter the key
-                }
-                if (!empty($paramKey)) {
-                    $paramKey .= '&';
-                }
-                $paramKey .= "$name=$value";
-            }
-        }
         if (!array_key_exists(ApiOptions::FIELDS, $options)) {
             $options[ApiOptions::FIELDS] = ApiOptions::FIELDS_ALL;
         }
 
         if (!is_null($this->resourceId)) {
             if ($this->parent->getCacheEnabled()) {
-                // build cache_key
-                $cacheKey = strtolower($tableName) . ':' . $this->resourceId;
-                if (!empty($paramKey)) {
-                    $cacheKey .= ':' . $paramKey;
-                }
-
+                $cacheKey = $this->getRecordCacheKey($tableName, $options);
                 if (!$refresh && (null !== $result = $this->parent->getFromCache($cacheKey))) {
                     static::noteCacheHit();
 
@@ -532,12 +615,7 @@ abstract class BaseDbTableResource extends BaseDbResource
         $ids = array_get($options, ApiOptions::IDS);
         if (!is_null($ids)) {
             if ($this->parent->getCacheEnabled()) {
-                // build cache_key
-                $cacheKey = $tableName;
-                if (!empty($paramKey)) {
-                    $cacheKey .= ':' . $paramKey;
-                }
-
+                $cacheKey = $this->getRecordCacheKey($tableName, $options);
                 if (!$refresh && (null !== $result = $this->parent->getFromCache($cacheKey))) {
                     static::noteCacheHit();
 
@@ -551,12 +629,7 @@ abstract class BaseDbTableResource extends BaseDbResource
             $result = $this->retrieveRecords($tableName, $records, $options);
         } else {
             if ($this->parent->getCacheEnabled()) {
-                // build cache_key
-                $cacheKey = $tableName;
-                if (!empty($paramKey)) {
-                    $cacheKey .= ':' . $paramKey;
-                }
-
+                $cacheKey = $this->getRecordCacheKey($tableName, $options);
                 if (!$refresh && (null !== $result = $this->parent->getFromCache($cacheKey))) {
                     static::noteCacheHit();
 
