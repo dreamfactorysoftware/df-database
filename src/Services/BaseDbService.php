@@ -309,8 +309,9 @@ abstract class BaseDbService extends BaseRestService implements DbExtrasInterfac
         class_exists(ColumnSchema::class);
         class_exists(RelationSchema::class);
 
-        $tables = $this->getFromCache('tables');
-        if (!$refresh && is_array($tables)) {
+        // The list is read once: with many tables that is most of the time a cached answer takes.
+        $tables = $refresh ? null : $this->getFromCache('tables');
+        if (is_array($tables)) {
             foreach ($tables as $table) {
                 if (!$table instanceof TableSchema) {
                     $this->removeFromCache('tables');
@@ -320,7 +321,7 @@ abstract class BaseDbService extends BaseRestService implements DbExtrasInterfac
             }
         }
 
-        if ($refresh || (is_null($tables = $this->getFromCache('tables')))) {
+        if (is_null($tables)) {
             $tables = [];
             $defaultSchema = $this->getNamingSchema();
             $schemaIF = $this->getSchema();

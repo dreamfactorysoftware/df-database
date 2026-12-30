@@ -3479,7 +3479,7 @@ abstract class BaseDbTableResource extends BaseDbResource
         }
 
         if (!empty($filter_info)) {
-            $this->validateRecord($parsed, $filter_info, $for_update, $old_record);
+            $this->validateRecord($parsed, $filter_info, $for_update, $old_record, $fields_info);
         }
 
         return $parsed;
@@ -3490,11 +3490,17 @@ abstract class BaseDbTableResource extends BaseDbResource
      * @param array $filter_info
      * @param bool  $for_update
      * @param array $old_record
+     * @param ColumnSchema[] $fields_info
      *
      * @throws \Exception
      */
-    protected function validateRecord($record, $filter_info, $for_update = false, $old_record = null)
-    {
+    protected function validateRecord(
+        $record,
+        $filter_info,
+        $for_update = false,
+        $old_record = null,
+        $fields_info = null
+    ) {
         $record = array_change_key_case($record, CASE_LOWER);
         $filters = array_get($filter_info, 'filters');
 
@@ -3502,12 +3508,15 @@ abstract class BaseDbTableResource extends BaseDbResource
             return;
         }
 
-        $combiner = array_get($filter_info, 'filter_op', 'and');
+        $combiner = array_get($filter_info, 'filter_op') ?: 'and';
+        $reason = null;
+        $undecided = false;
         foreach ($filters as $filter) {
             $filterField = strtolower(array_get($filter, 'name'));
-            $operator = array_get($filter, 'operator');
-            $filterValue = array_get($filter, 'value');
-            $filterValue = static::interpretFilterValue($filterValue);
+            $operator = static::normalizeOperator(array_get($filter, 'operator'));
+            $column = static::readsLikeSql() ? (((array)$fields_info)[$filterField] ?? null) : null;
+            $filterValue = $this->filterValueForRecord($operator, array_get($filter, 'value'), $column);
+            $asText = $column && in_array($column->type, [DbSimpleTypes::TYPE_STRING, DbSimpleTypes::TYPE_TEXT]);
             $foundInRecord = (is_array($record)) ? array_key_exists($filterField, $record) : false;
             $recordValue = array_get($record, $filterField);
 
@@ -3520,10 +3529,11 @@ abstract class BaseDbTableResource extends BaseDbResource
             $reason = null;
             if ($for_update && !$compareFound) {
                 // not being set, filter on update will check old record
+                $undecided = true;
                 continue;
             }
 
-            if (!static::compareByOperator($operator, $compareFound, $compareValue, $filterValue)) {
+            if (!static::compareByOperator($operator, $compareFound, $compareValue, $filterValue, $asText)) {
                 $reason = "Denied access to some of the requested fields.";
             }
 
@@ -3544,42 +3554,159 @@ abstract class BaseDbTableResource extends BaseDbResource
                     throw new InternalServerErrorException('Invalid server configuration detected.');
             }
         }
+
+        if (!empty($reason) && !$undecided) {
+            // combined with OR, and none of the conditions was met
+            throw new ForbiddenException($reason);
+        }
     }
 
     /**
-     * @param $operator
-     * @param $left_found
-     * @param $left
-     * @param $right
+     * Whether conditions on records follow the rules of SQL: a comparison with null is never met, % and _ are
+     * wildcards in text conditions, and values are read by the type of their column.
+     *
+     * @return bool
+     */
+    protected static function readsLikeSql()
+    {
+        return true;
+    }
+
+    /**
+     * An operator as DbComparisonOperators spells it, whatever its letter case.
+     *
+     * @param string $operator
+     *
+     * @return string
+     */
+    protected static function normalizeOperator($operator)
+    {
+        $operator = strtoupper(preg_replace('/\s+/', ' ', trim((string)$operator)));
+
+        return [
+            DbComparisonOperators::EQ_STR  => DbComparisonOperators::EQ,
+            DbComparisonOperators::NE_STR  => DbComparisonOperators::NE,
+            DbComparisonOperators::NE_2    => DbComparisonOperators::NE,
+            DbComparisonOperators::GT_STR  => DbComparisonOperators::GT,
+            DbComparisonOperators::GTE_STR => DbComparisonOperators::GTE,
+            DbComparisonOperators::LT_STR  => DbComparisonOperators::LT,
+            DbComparisonOperators::LTE_STR => DbComparisonOperators::LTE,
+        ][$operator] ?? $operator;
+    }
+
+    /**
+     * The value of a server-side filter, made ready for compareByOperator(): a list for IN and NOT IN, text for
+     * the text operators, otherwise one value.
+     *
+     * @param string            $operator As from normalizeOperator()
+     * @param mixed             $value
+     * @param ColumnSchema|null $column
+     *
+     * @return mixed
+     */
+    protected function filterValueForRecord($operator, $value, $column = null)
+    {
+        switch ($operator) {
+            case DbComparisonOperators::IN:
+            case DbComparisonOperators::NOT_IN:
+                return array_map(function ($each) use ($column) {
+                    return $this->typedFilterValue($each, $column);
+                }, static::filterValueList($value));
+            case DbComparisonOperators::LIKE:
+            case DbComparisonOperators::CONTAINS:
+            case DbComparisonOperators::STARTS_WITH:
+            case DbComparisonOperators::ENDS_WITH:
+                $value = (string)$value;
+                Session::replaceLookups($value);
+
+                return static::unquoteFilterValue(trim((string)$value));
+            default:
+                return $this->typedFilterValue($value, $column);
+        }
+    }
+
+    /**
+     * One value of a filter as its column takes it, like the value that is written.
+     *
+     * @param mixed             $value
+     * @param ColumnSchema|null $column
+     *
+     * @return mixed
+     */
+    protected function typedFilterValue($value, $column = null)
+    {
+        if (!$column || !is_string($value)) {
+            return static::interpretFilterValue($value);
+        }
+
+        $text = $value;
+        Session::replaceLookups($text);
+        $text = trim((string)$text);
+        if (preg_match('/^\(?\w+\(\)\)?$/', $text)) {
+            // a function of the database, such as NOW()
+            return static::interpretFilterValue($value);
+        }
+
+        try {
+            return $this->parent->getSchema()->typecastToNative(static::unquoteFilterValue($text), $column);
+        } catch (BadRequestException $ex) {
+            return static::interpretFilterValue($value);
+        }
+    }
+
+    /**
+     * The values of a list such as (3,4) or ('north','south').
+     *
+     * @param mixed  $list
+     * @param string $delimiter
+     *
+     * @return array
+     */
+    protected static function filterValueList($list, $delimiter = ',')
+    {
+        if (is_array($list)) {
+            return array_values($list);
+        }
+
+        $list = (string)$list;
+        Session::replaceLookups($list);
+        $list = trim((string)$list);
+        if ((0 === strpos($list, '(')) && (')' === substr($list, -1))) {
+            $list = substr($list, 1, -1);
+        }
+
+        return array_map('trim', explode($delimiter, $list));
+    }
+
+    /**
+     * @param string $value
+     *
+     * @return string
+     */
+    protected static function unquoteFilterValue($value)
+    {
+        $quote = substr($value, 0, 1);
+
+        return ((strlen($value) > 1) && (("'" === $quote) || ('"' === $quote)) && ($quote === substr($value, -1)))
+            ? substr($value, 1, -1) : $value;
+    }
+
+    /**
+     * Whether a value meets a condition of a server-side filter, as it would when the record is read.
+     *
+     * @param string $operator   In any letter case
+     * @param bool   $left_found Whether the record has the field
+     * @param mixed  $left       The value of the record
+     * @param mixed  $right      The value of the filter; for IN and NOT IN an array or a string such as (3,4)
+     * @param bool   $as_text    Compare as text, for text columns
      *
      * @return bool
      * @throws InternalServerErrorException
      */
-    public static function compareByOperator($operator, $left_found, $left, $right)
+    public static function compareByOperator($operator, $left_found, $left, $right, $as_text = false)
     {
+        $operator = static::normalizeOperator($operator);
         switch ($operator) {
-            case DbComparisonOperators::EQ:
-                return ($left == $right);
-            case DbComparisonOperators::NE:
-                return ($left != $right);
-            case DbComparisonOperators::GT:
-                return ($left > $right);
-            case DbComparisonOperators::LT:
-                return ($left < $right);
-            case DbComparisonOperators::GTE:
-                return ($left >= $right);
-            case DbComparisonOperators::LTE:
-                return ($left <= $right);
-            case DbComparisonOperators::STARTS_WITH:
-                return static::startsWith($left, $right);
-            case DbComparisonOperators::ENDS_WITH:
-                return static::endsWith($left, $right);
-            case DbComparisonOperators::CONTAINS:
-                return (false !== strpos($left, $right));
-            case DbComparisonOperators::IN:
-                return static::isInList($right, $left);
-            case DbComparisonOperators::NOT_IN:
-                return !static::isInList($right, $left);
             case DbComparisonOperators::IS_NULL:
                 return is_null($left);
             case DbComparisonOperators::IS_NOT_NULL:
@@ -3588,9 +3715,130 @@ abstract class BaseDbTableResource extends BaseDbResource
                 return ($left_found);
             case DbComparisonOperators::DOES_NOT_EXIST:
                 return (!$left_found);
+        }
+
+        $met = null;
+        if ($as_text && is_scalar($left) && is_scalar($right)) {
+            $left = (string)$left;
+            $right = (string)$right;
+        }
+        $order = ($as_text && is_string($left) && is_string($right)) ? strcmp($left, $right) : null;
+        switch ($operator) {
+            case DbComparisonOperators::EQ:
+                $met = (null === $order) ? ($left == $right) : (0 === $order);
+                break;
+            case DbComparisonOperators::NE:
+                $met = (null === $order) ? ($left != $right) : (0 !== $order);
+                break;
+            case DbComparisonOperators::GT:
+                $met = (null === $order) ? ($left > $right) : ($order > 0);
+                break;
+            case DbComparisonOperators::LT:
+                $met = (null === $order) ? ($left < $right) : ($order < 0);
+                break;
+            case DbComparisonOperators::GTE:
+                $met = (null === $order) ? ($left >= $right) : ($order >= 0);
+                break;
+            case DbComparisonOperators::LTE:
+                $met = (null === $order) ? ($left <= $right) : ($order <= 0);
+                break;
+            case DbComparisonOperators::LIKE:
+            case DbComparisonOperators::STARTS_WITH:
+            case DbComparisonOperators::ENDS_WITH:
+            case DbComparisonOperators::CONTAINS:
+                $met = static::matchesText($operator, $left, (string)$right);
+                break;
+            case DbComparisonOperators::IN:
+                $met = static::isOneOf($right, $left, $as_text);
+                break;
+            case DbComparisonOperators::NOT_IN:
+                $met = !static::isOneOf($right, $left, $as_text);
+                break;
             default:
                 throw new InternalServerErrorException('Invalid server-side filter configuration detected.');
         }
+
+        if ($left_found && is_null($left) && static::readsLikeSql()) {
+            // no comparison with null is met
+            return false;
+        }
+
+        return $met;
+    }
+
+    /**
+     * @param mixed $list
+     * @param mixed $find
+     * @param bool  $as_text
+     *
+     * @return bool
+     */
+    protected static function isOneOf($list, $find, $as_text = false)
+    {
+        $values = is_array($list) ? $list : array_map([static::class, 'interpretFilterValue'],
+            static::filterValueList($list));
+        foreach ($values as $value) {
+            if ($as_text && is_scalar($find) && is_scalar($value)) {
+                if ((string)$find === (string)$value) {
+                    return true;
+                }
+            } elseif ($find == $value) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param string $operator LIKE, STARTS WITH, ENDS WITH or CONTAINS
+     * @param mixed  $value
+     * @param string $text
+     *
+     * @return bool
+     */
+    protected static function matchesText($operator, $value, $text)
+    {
+        if (!is_null($value) && !is_scalar($value)) {
+            return false;
+        }
+
+        $value = (string)$value;
+        if (!static::readsLikeSql()) {
+            switch ($operator) {
+                case DbComparisonOperators::STARTS_WITH:
+                    return static::startsWith($value, $text);
+                case DbComparisonOperators::ENDS_WITH:
+                    return static::endsWith($value, $text);
+                case DbComparisonOperators::CONTAINS:
+                    return (false !== strpos($value, $text));
+            }
+        }
+
+        if (in_array($operator, [DbComparisonOperators::ENDS_WITH, DbComparisonOperators::CONTAINS])) {
+            $text = '%' . $text;
+        }
+        if (in_array($operator, [DbComparisonOperators::STARTS_WITH, DbComparisonOperators::CONTAINS])) {
+            $text .= '%';
+        }
+
+        $pattern = '';
+        foreach (preg_split('/(\\\\.|%|_)/s', $text, -1, PREG_SPLIT_DELIM_CAPTURE | PREG_SPLIT_NO_EMPTY) as $part) {
+            if ('%' === $part) {
+                $pattern .= '.*';
+            } elseif ('_' === $part) {
+                $pattern .= '.';
+            } elseif ((2 === strlen($part)) && ('\\' === $part[0])) {
+                $pattern .= preg_quote($part[1], '/');
+            } else {
+                $pattern .= preg_quote($part, '/');
+            }
+        }
+
+        // values that are not UTF-8 are compared byte by byte
+        $flags = (preg_match('//u', $value) && preg_match('//u', $text)) ? 'su' : 's';
+
+        return (1 === preg_match('/\A' . $pattern . '\z/' . $flags, $value));
     }
 
     /**
