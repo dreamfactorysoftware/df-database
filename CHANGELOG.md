@@ -9,6 +9,8 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 - Many-to-many junction filters format the parent key like the other relationship filters.
 - `Schema::quoteSimpleTableName()` and `quoteSimpleColumnName()` double each closing quote character in a name (`"a""b"`, `` `a``b` ``, `[a]]b]`), so table and column names with quote characters work in generated statements.
 - Record cache keys of database services are built in one place and have a fixed length. Entries are kept per set of lookup values and, for requests with related records, per role configuration, so a service with many of these can use more cache space. `refresh=true` renews the entry of the request.
+- Record filters of a role take operators in any letter case and read values by the type of their column.
+- The list of tables of a service is read from the cache once per call, which makes calls about single tables of a database with many tables faster.
 
 ## [0.9.3] - 2018-11-27
 - DF-1411 Incorrect column name casing comparison in nested insert involving non-standard primary key name
